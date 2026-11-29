@@ -30,6 +30,23 @@ class FakeProvider:
         return FakeChatResponse(self._text, self._stop_reason)
 
 
+class SheetEchoProvider:
+    """Thread-safe provider returning one row per call, named after the image data,
+    so tests can check calls are per sheet and results come back in sheet order."""
+    def __init__(self, cut_off=()):
+        import threading
+        self.calls = []
+        self._lock = threading.Lock()
+        self._cut_off = set(cut_off)
+
+    def extract_from_images(self, system_prompt, user_prompt, images):
+        with self._lock:
+            self.calls.append(images)
+        data = images[0]["data"]
+        text = '{"rows":[{"microchip":"","name":"%s","date_of_birth":"","implant_date":"","sex":""}]}' % data
+        return FakeChatResponse(text, "max_tokens" if data in self._cut_off else "end")
+
+
 class FakeOpenAIClient:
     """Stands in for openai.OpenAI: records the create() kwargs, returns a canned completion."""
     def __init__(self, finish_reason):
@@ -142,14 +159,29 @@ class TestExtractRows(unittest.TestCase):
             asm3.microchip_extract.extract_rows(["data:image/jpeg;base64,xxxx"], provider=provider)
         self.assertIn("cut off", str(cm.exception))
 
+    def test_one_request_per_sheet_in_sheet_order(self):
+        provider = SheetEchoProvider()
+        urls = ["data:image/jpeg;base64,s%d" % i for i in range(1, 9)]
+        rows = asm3.microchip_extract.extract_rows(urls, provider=provider)
+        self.assertEqual(len(provider.calls), 8)
+        self.assertTrue(all(len(c) == 1 for c in provider.calls))
+        self.assertEqual([r["name"] for r in rows], ["s%d" % i for i in range(1, 9)])
+
+    def test_cut_off_names_the_sheet(self):
+        provider = SheetEchoProvider(cut_off={"s2"})
+        with self.assertRaises(ValueError) as cm:
+            asm3.microchip_extract.extract_rows(
+                ["data:image/jpeg;base64,s1", "data:image/jpeg;base64,s2", "data:image/jpeg;base64,s3"],
+                provider=provider)
+        self.assertIn("Sheet 2 of 3", str(cm.exception))
+
     def test_passes_images_to_provider(self):
-        provider = FakeProvider('{"rows":[]}')
+        provider = SheetEchoProvider()
         asm3.microchip_extract.extract_rows(
             ["data:image/jpeg;base64,abc", "data:image/png;base64,def"],
             provider=provider)
-        self.assertEqual(len(provider.last_images), 2)
-        self.assertEqual(provider.last_images[0]["media_type"], "image/jpeg")
-        self.assertEqual(provider.last_images[1]["media_type"], "image/png")
+        media = sorted(c[0]["media_type"] for c in provider.calls)
+        self.assertEqual(media, ["image/jpeg", "image/png"])
 
 
 class Row(dict):
@@ -334,6 +366,25 @@ class TestBarcodeReconciliation(unittest.TestCase):
             ["data:image/jpeg;base64,xxxx"], provider=provider)
         self.assertEqual(rows[0]["microchip"], "900255003198960")
         self.assertEqual(rows[0]["chip_source"], "vision")
+
+    def test_barcodes_reconciled_within_their_own_sheet(self):
+        # Sheet 1's spare barcode must not overwrite a misread on sheet 2.
+        self._orig = asm3.microchip_extract.decode_barcodes
+        per_sheet = {"data:image/jpeg;base64,s1": ["900255003100001", "900255003100002"],
+                     "data:image/jpeg;base64,s2": ["900255003200001"]}
+        asm3.microchip_extract.decode_barcodes = lambda urls: per_sheet[urls[0]]
+
+        class Provider:
+            def extract_from_images(self, system_prompt, user_prompt, images):
+                chip = {"s1": "900255003100001", "s2": "900255003299999"}[images[0]["data"]]
+                return FakeChatResponse('{"rows":[{"microchip":"%s","name":"%s","date_of_birth":"","implant_date":"","sex":""}]}'
+                                        % (chip, images[0]["data"]))
+        rows = asm3.microchip_extract.extract_rows(list(per_sheet), provider=Provider())
+        self.assertEqual([(r["name"], r["microchip"]) for r in rows], [
+            ("s1", "900255003100001"),
+            ("", "900255003100002"),      # sheet 1 leftover stays with sheet 1
+            ("s2", "900255003200001"),    # sheet 2 misread fixed from sheet 2's barcode
+        ])
 
 
 class TestOutlierPrefixFilter(unittest.TestCase):

@@ -220,37 +220,60 @@ def _parse_json_response(text):
     return parsed
 
 
+# Sheets are sent to the AI one per request, in parallel. Several photos in one request
+# make reasoning models think far longer (gemini-4-hydrogen: 3 sheets ~9.7k output
+# tokens, 5-6 sheets hit the 16k cap; one sheet ~2.4k), and per-sheet requests mean a
+# batch takes about as long as its slowest sheet rather than the sum of them.
+MAX_PARALLEL_SHEETS = 6
+
+
 def extract_rows(image_data_urls, provider=None):
-    """ Send images to the vision model; return list of dicts {microchip, name, implant_date, sex}. """
+    """ Send each image to the vision model; return list of dicts
+    {microchip, name, implant_date, date_of_birth, sex, chip_source} in sheet order. """
     if not image_data_urls:
         return []
     if provider is None:
         from asm3.ai_providers import get_provider
         provider = get_provider()
 
-    images = []
-    for url in image_data_urls:
-        media_type, b64 = _split_data_url(url)
-        images.append({"media_type": media_type, "data": b64})
+    from concurrent.futures import ThreadPoolExecutor
+    total = len(image_data_urls)
+    workers = min(MAX_PARALLEL_SHEETS, total)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        per_sheet = list(pool.map(
+            lambda iu: _extract_sheet(provider, iu[1], iu[0] + 1, total),
+            enumerate(image_data_urls)))
+
+    rows = []
+    for sheet_rows in per_sheet:
+        rows.extend(sheet_rows)
+    return rows
+
+
+def _extract_sheet(provider, image_data_url, sheet_no, total):
+    """ Extract and barcode-reconcile the rows of one sheet photo. """
+    media_type, b64 = _split_data_url(image_data_url)
 
     # Decode barcodes directly from pixels first — deterministic and handles blur
-    # much better than vision OCR. Order matches document flow (image 1 top-to-bottom,
-    # then image 2, etc.) so we can align positionally with the vision rows.
-    barcodes = decode_barcodes(image_data_urls)
-    asm3.al.info("pyzbar decoded %d barcodes: %s" % (len(barcodes), barcodes),
+    # much better than vision OCR. Top-to-bottom order lets us align positionally
+    # with the vision rows.
+    barcodes = decode_barcodes([image_data_url])
+    asm3.al.info("sheet %d/%d: pyzbar decoded %d barcodes: %s" % (sheet_no, total, len(barcodes), barcodes),
                  "microchip_extract.extract_rows")
 
-    response = provider.extract_from_images(EXTRACT_SYSTEM_PROMPT, EXTRACT_USER_PROMPT, images)
+    response = provider.extract_from_images(EXTRACT_SYSTEM_PROMPT, EXTRACT_USER_PROMPT,
+                                            [{"media_type": media_type, "data": b64}])
     asm3.al.info(
-        "microchip_extract response (model=%s, in=%s, out=%s): %s" % (
+        "sheet %d/%d: microchip_extract response (model=%s, in=%s, out=%s): %s" % (
+            sheet_no, total,
             getattr(response, "model", "?"),
             getattr(response, "input_tokens", 0),
             getattr(response, "output_tokens", 0),
             (response.text or "")[:2000]),
         "microchip_extract.extract_rows")
     if getattr(response, "stop_reason", "") == "max_tokens":
-        raise ValueError("The AI reply was cut off before it finished (token limit). "
-                         "Try processing fewer sheets at a time.")
+        raise ValueError("Sheet %d of %d: the AI reply was cut off before it finished "
+                         "(token limit)." % (sheet_no, total))
     parsed = _parse_json_response(response.text)
 
     rows = []
