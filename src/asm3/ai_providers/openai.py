@@ -2,7 +2,7 @@
 """OpenAI AI provider adapter."""
 
 import json
-from asm3.ai_providers.base import BaseProvider, ChatResponse
+from asm3.ai_providers.base import BaseProvider, ChatResponse, VISION_MAX_TOKENS
 
 
 class OpenAIProvider(BaseProvider):
@@ -115,7 +115,7 @@ class OpenAIProvider(BaseProvider):
 
         response = client.chat.completions.create(
             model=self.vision_model,
-            max_completion_tokens=self.max_tokens,
+            max_completion_tokens=max(self.max_tokens, VISION_MAX_TOKENS),
             temperature=0,
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -127,5 +127,6 @@ class OpenAIProvider(BaseProvider):
         text = choice.message.content or ""
         input_tokens = response.usage.prompt_tokens if response.usage else 0
         output_tokens = response.usage.completion_tokens if response.usage else 0
-        return ChatResponse(text=text, model=response.model or self.vision_model,
+        stop_reason = "max_tokens" if choice.finish_reason == "length" else "end"
+        return ChatResponse(text=text, stop_reason=stop_reason, model=response.model or self.vision_model,
             input_tokens=input_tokens, output_tokens=output_tokens)

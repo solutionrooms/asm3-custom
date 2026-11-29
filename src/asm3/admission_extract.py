@@ -316,6 +316,11 @@ def extract_form(image_data_url, additional_fields=None, lookups=None, provider=
             elapsed,
             (response.text or "")[:3000]),
         "admission_extract.extract_form")
+    if getattr(response, "stop_reason", "") == "max_tokens":
+        # Callers have no error handling here, so log rather than raise: a cut-off
+        # reply parses to an empty extraction and the form is simply not pre-filled.
+        asm3.al.error("admission_extract reply cut off at the token cap",
+                      "admission_extract.extract_form")
 
     extracted = _parse_json_response(response.text)
 

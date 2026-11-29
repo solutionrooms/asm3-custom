@@ -412,7 +412,9 @@ AI_PROVIDER = get_string("ai_provider", "anthropic")
 AI_API_KEY = get_string("ai_api_key", "")
 AI_MODEL = get_string("ai_model", "claude-sonnet-4-20250514")
 AI_VISION_MODEL = get_string("ai_vision_model", "")
-AI_MAX_TOKENS = get_integer("ai_max_tokens", 2048)
+# Reasoning models (e.g. Gemini 4.x) count their thinking against this cap, so 2048 can cut
+# a reply off before any text is written. It is only a ceiling: you pay for tokens used.
+AI_MAX_TOKENS = get_integer("ai_max_tokens", 16000)
 AI_BASE_URL = get_string("ai_base_url", "")
 
 # Directory where font files are located for use with image watermarking

@@ -2,7 +2,7 @@
 """Anthropic (Claude) AI provider adapter."""
 
 import json
-from asm3.ai_providers.base import BaseProvider, ChatResponse
+from asm3.ai_providers.base import BaseProvider, ChatResponse, VISION_MAX_TOKENS
 
 
 class AnthropicProvider(BaseProvider):
@@ -97,7 +97,7 @@ class AnthropicProvider(BaseProvider):
 
         response = client.messages.create(
             model=self.vision_model,
-            max_tokens=self.max_tokens,
+            max_tokens=max(self.max_tokens, VISION_MAX_TOKENS),
             temperature=0,
             system=system_prompt,
             messages=[{"role": "user", "content": content}],
@@ -109,5 +109,6 @@ class AnthropicProvider(BaseProvider):
                 text += block.text
         input_tokens = getattr(response.usage, "input_tokens", 0) if response.usage else 0
         output_tokens = getattr(response.usage, "output_tokens", 0) if response.usage else 0
-        return ChatResponse(text=text, model=response.model,
+        stop_reason = "max_tokens" if response.stop_reason == "max_tokens" else "end"
+        return ChatResponse(text=text, stop_reason=stop_reason, model=response.model,
             input_tokens=input_tokens, output_tokens=output_tokens)

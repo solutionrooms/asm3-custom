@@ -7,10 +7,10 @@ import asm3.users
 
 
 class FakeChatResponse:
-    def __init__(self, text):
+    def __init__(self, text, stop_reason="end"):
         self.text = text
         self.tool_calls = []
-        self.stop_reason = "end"
+        self.stop_reason = stop_reason
         self.model = "fake"
         self.input_tokens = 0
         self.output_tokens = 0
@@ -18,15 +18,54 @@ class FakeChatResponse:
 
 class FakeProvider:
     """Provider that returns a canned vision response."""
-    def __init__(self, text):
+    def __init__(self, text, stop_reason="end"):
         self._text = text
+        self._stop_reason = stop_reason
         self.last_prompt = None
         self.last_images = None
 
     def extract_from_images(self, system_prompt, user_prompt, images):
         self.last_prompt = user_prompt
         self.last_images = images
-        return FakeChatResponse(self._text)
+        return FakeChatResponse(self._text, self._stop_reason)
+
+
+class FakeOpenAIClient:
+    """Stands in for openai.OpenAI: records the create() kwargs, returns a canned completion."""
+    def __init__(self, finish_reason):
+        from types import SimpleNamespace as NS
+        self.kwargs = None
+        outer = self
+
+        class Completions:
+            def create(self, **kwargs):
+                outer.kwargs = kwargs
+                return NS(choices=[NS(finish_reason=finish_reason, message=NS(content='{"rows": ['))],
+                          usage=NS(prompt_tokens=10, completion_tokens=20), model="fake-vision")
+        self.chat = NS(completions=Completions())
+
+
+class TestVisionTokenCap(unittest.TestCase):
+
+    def _provider(self, finish_reason, max_tokens=2048):
+        from asm3.ai_providers.openai import OpenAIProvider
+        p = OpenAIProvider(api_key="k", model="m", max_tokens=max_tokens, vision_model="v")
+        p._client = FakeOpenAIClient(finish_reason)
+        return p
+
+    def test_vision_cap_ignores_small_chat_cap(self):
+        from asm3.ai_providers.base import VISION_MAX_TOKENS
+        p = self._provider("stop", max_tokens=2048)
+        p.extract_from_images("sys", "user", [{"media_type": "image/jpeg", "data": "xxxx"}])
+        self.assertEqual(p._client.kwargs["max_completion_tokens"], VISION_MAX_TOKENS)
+
+    def test_length_finish_maps_to_max_tokens(self):
+        r = self._provider("length").extract_from_images("sys", "user", [])
+        self.assertEqual(r.stop_reason, "max_tokens")
+
+    def test_normal_finish_maps_to_end(self):
+        r = self._provider("stop").extract_from_images("sys", "user", [])
+        self.assertEqual(r.stop_reason, "end")
 
 
 class TestSplitDataUrl(unittest.TestCase):
@@ -96,6 +135,12 @@ class TestExtractRows(unittest.TestCase):
         rows = asm3.microchip_extract.extract_rows(
             ["data:image/jpeg;base64,xxxx"], provider=provider)
         self.assertEqual(rows, [])
+
+    def test_cut_off_reply_raises(self):
+        provider = FakeProvider('{"rows":[{"microchip":"9002550', stop_reason="max_tokens")
+        with self.assertRaises(ValueError) as cm:
+            asm3.microchip_extract.extract_rows(["data:image/jpeg;base64,xxxx"], provider=provider)
+        self.assertIn("cut off", str(cm.exception))
 
     def test_passes_images_to_provider(self):
         provider = FakeProvider('{"rows":[]}')

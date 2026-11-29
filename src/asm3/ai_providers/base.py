@@ -9,6 +9,13 @@ Each provider must implement:
 
 import json
 
+# Output token cap for extract_from_images(), independent of ai_max_tokens (which sizes
+# chat replies). Reasoning vision models (Gemini 3.x/4.x) bill their thinking against this
+# cap: at 2048 they ran out mid-answer on most sheets (2026-11 bake-off), while a single
+# sheet's full answer peaked around 8.5k. Kept under the ~21k level where the Anthropic
+# SDK refuses non-streaming requests.
+VISION_MAX_TOKENS = 16000
+
 
 class ChatResponse:
     """Standardized response from any AI provider."""
@@ -19,7 +26,8 @@ class ChatResponse:
         Args:
             text: The text content of the response
             tool_calls: List of dicts with {id, name, input} for tool calls
-            stop_reason: "end" for final response, "tool_use" if tools need executing
+            stop_reason: "end" for final response, "tool_use" if tools need executing,
+                "max_tokens" if the reply was cut off at the token cap
             model: The model that was actually used
             input_tokens: Number of input/prompt tokens consumed
             output_tokens: Number of output/completion tokens consumed
