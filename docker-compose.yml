@@ -68,6 +68,11 @@ services:
       - ASM3_DBFS_R2_ACCESS_KEY_ID=${ASM3_DBFS_R2_ACCESS_KEY_ID}
       - ASM3_DBFS_R2_SECRET_ACCESS_KEY=${ASM3_DBFS_R2_SECRET_ACCESS_KEY}
       - ASM3_DBFS_R2_ENDPOINT_URL=${ASM3_DBFS_R2_ENDPOINT_URL}
+      # Postgres TLS (libpq reads these), for connecting to a hosted database, e.g.
+      # PGSSLMODE=verify-full and PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt.
+      # The defaults are libpq's own, so the local/do22 Postgres container is unaffected.
+      - PGSSLMODE=${PGSSLMODE:-prefer}
+      - PGSSLROOTCERT=${PGSSLROOTCERT:-}
       - ASM3_ADMIN_EMAIL=${ASM3_ADMIN_EMAIL}
       - ASM3_FROM_ADDRESS=${ASM3_FROM_ADDRESS}
       - ASM3_SMTP_SERVER=${ASM3_SMTP_SERVER}
