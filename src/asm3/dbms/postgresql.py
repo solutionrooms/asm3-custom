@@ -68,6 +68,22 @@ class DatabasePostgreSQL(Database):
         asm3.al.debug("get_id: %s -> %d (sequence)" % (table, nextid), "DatabasePostgreSQL.get_id", self)
         return nextid
 
+    def get_id_cache_pk(self, table: str, idcol: str = "ID") -> int:
+        """ Returns the next number in an arbitrary sequence held in the primarykey table
+            (online form collation IDs, payment receipt numbers). NextID holds the last number
+            handed out. The base version counts in this process's memory for 60 seconds, which
+            is only safe while one process hands out numbers. Incrementing in the database keeps
+            the number unique when another process or application shares the database; that
+            application must take its numbers with the same UPDATE ... RETURNING statement.
+        """
+        nextid = self.query_int("UPDATE primarykey SET NextID = NextID + 1 WHERE TableName = ? RETURNING NextID", [table])
+        if nextid == 0:
+            # No counter row yet: start from the highest value already used
+            nextid = self.get_id_max(table, idcol)
+            self.execute("INSERT INTO primarykey (TableName, NextID) VALUES (?, ?)", (table, nextid))
+        asm3.al.debug("get_id_cache_pk: %s -> %d (primarykey)" % (table, nextid), "DatabasePostgreSQL.get_id_cache_pk", self)
+        return nextid
+
     def install_stored_procedures(self) -> None:
         """ Extra PG report procedures to cast a value to date and integer while ignoring errors """
         self.execute_dbupdate(\

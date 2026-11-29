@@ -53,6 +53,17 @@ dbfs_s3_migrate_access_key_id = ${ASM3_DBFS_S3_MIGRATE_ACCESS_KEY_ID}
 dbfs_s3_migrate_secret_access_key = ${ASM3_DBFS_S3_MIGRATE_SECRET_ACCESS_KEY}
 dbfs_s3_migrate_endpoint_url = ${ASM3_DBFS_S3_MIGRATE_ENDPOINT_URL}
 
+# Keep off: cached query results (up to 2 minutes) would hide changes made by the new
+# application sharing this database. Off is also the default.
+cache_common_queries = false
+
+# Cloudflare R2 (S3 API), read-only: opens r2: files uploaded by the new application
+# that shares this database. Leave blank when not sharing.
+dbfs_r2_bucket = ${ASM3_DBFS_R2_BUCKET}
+dbfs_r2_access_key_id = ${ASM3_DBFS_R2_ACCESS_KEY_ID}
+dbfs_r2_secret_access_key = ${ASM3_DBFS_R2_SECRET_ACCESS_KEY}
+dbfs_r2_endpoint_url = ${ASM3_DBFS_R2_ENDPOINT_URL}
+
 # Error handling
 email_errors = false
 admin_email = ${ASM3_ADMIN_EMAIL}

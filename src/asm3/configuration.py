@@ -615,7 +615,7 @@ def get_map(dbo: Database) -> Dict[str, str]:
         cmap = DEFAULTS.copy()
         for r in rows:
             cmap[r.itemname] = r.itemvalue
-        asm3.cachedisk.put("config", dbo.name(), cmap, 3600) # one hour cache means direct database updates show up eventually
+        asm3.cachedisk.put("config", dbo.name(), cmap, 10) # short so settings changed by another application sharing this database show up within seconds
     return cmap
 
 def invalidate_config_cache(dbo: Database) -> None:
