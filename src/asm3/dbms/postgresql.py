@@ -1,7 +1,8 @@
 
 import asm3.al
 from .base import Database
-from asm3.typehints import Any, Tuple
+from asm3.typehints import Any, List, Tuple
+import threading
 
 try:
     import psycopg2
@@ -9,6 +10,10 @@ try:
     psycopg2.extensions.register_type(psycopg2.extensions.UNICODEARRAY)
 except:
     pass
+
+# Set while query() is running on this thread. The dbo object is shared by every request
+# in a session (sessions live in memory), so this cannot be an attribute of the dbo.
+_in_query = threading.local()
 
 class DatabasePostgreSQL(Database):
     type_shorttext = "VARCHAR(1024)"
@@ -24,10 +29,36 @@ class DatabasePostgreSQL(Database):
         return c
 
     def cursor_open(self) -> Tuple[Any, Any]:
-        """ Overridden to apply timeout """
+        """ Overridden to apply timeout, and autocommit for query() on its own connection """
         c, s = Database.cursor_open(self)
+        if self.connection is None and getattr(_in_query, "on", False):
+            c.autocommit = True
         if self.timeout > 0: s.execute("SET statement_timeout=%d" % self.timeout)
         return c, s
+
+    def _autocommit_call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """ query(), query_tuple() and query_tuple_columns() each run one statement on a
+            fresh connection and commit straight after, so autocommit gives the same result
+            while skipping the BEGIN and COMMIT round trips: 1 network round trip per query
+            instead of 3. This matters when the database is remote (e.g. hosted Postgres
+            shared with the new application). execute() and executemany() keep their
+            transactions.
+        """
+        nested = getattr(_in_query, "on", False)
+        _in_query.on = True
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            _in_query.on = nested
+
+    def query(self, sql: str, params: List = None, limit: int = 0, offset: int = 0, distincton: str = "") -> List[Any]:
+        return self._autocommit_call(Database.query, sql, params, limit, offset, distincton)
+
+    def query_tuple(self, sql: str, params: List = None, limit: int = 0) -> Tuple[Tuple]:
+        return self._autocommit_call(Database.query_tuple, sql, params, limit)
+
+    def query_tuple_columns(self, sql: str, params: List = None, limit: int = 0) -> Tuple[Tuple, List[str]]:
+        return self._autocommit_call(Database.query_tuple_columns, sql, params, limit)
 
     def ddl_add_index(self, name: str, table: str, column: str, unique: bool = False, partial: bool = False) -> str:
         u = ""

@@ -123,3 +123,59 @@ class TestPostgresCounter(unittest.TestCase):
         dbo = self._dbo(0)
         self.assertEqual(dbo.get_id_cache_pk("receiptnum"), 42)
         self.assertEqual(dbo.sql[-1], ("INSERT INTO primarykey (TableName, NextID) VALUES (?, ?)", ("receiptnum", 42)))
+
+
+class FakePgConnection:
+    def __init__(self, log):
+        self.log, self.autocommit = log, False
+
+    def cursor(self):
+        conn = self
+        class Cursor:
+            description = [("N",)]
+            rowcount = 1
+            def execute(self, sql, params=None):
+                conn.log.append((sql, conn.autocommit))
+            def fetchall(self):
+                return [(1,)]
+            def close(self):
+                pass
+        return Cursor()
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class TestPostgresReadAutocommit(unittest.TestCase):
+    """Single-statement reads skip BEGIN/COMMIT round trips; execute() keeps its transaction."""
+
+    def _dbo(self):
+        import asm3.db
+        dbo = asm3.db.get_dbo("POSTGRESQL")
+        dbo.log = []
+        dbo.connect = lambda: FakePgConnection(dbo.log)
+        return dbo
+
+    def test_reads_autocommit(self):
+        dbo = self._dbo()
+        dbo.query("SELECT 1")
+        dbo.query_int("SELECT 1")
+        dbo.query_tuple_columns("SELECT 1")
+        self.assertEqual([ac for _, ac in dbo.log], [True, True, True])
+
+    def test_execute_keeps_transaction(self):
+        dbo = self._dbo()
+        dbo.execute("UPDATE animal SET Archived = 0 WHERE ID = 0")
+        self.assertEqual([ac for _, ac in dbo.log], [False])
+
+    def test_shared_connection_untouched(self):
+        dbo = self._dbo()
+        dbo.connection = FakePgConnection(dbo.log)
+        dbo.query("SELECT 1")
+        self.assertFalse(dbo.connection.autocommit)
