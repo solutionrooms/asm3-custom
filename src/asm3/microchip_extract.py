@@ -248,6 +248,9 @@ def extract_rows(image_data_urls, provider=None):
             getattr(response, "output_tokens", 0),
             (response.text or "")[:2000]),
         "microchip_extract.extract_rows")
+    if getattr(response, "stop_reason", "") == "max_tokens":
+        raise ValueError("The AI reply was cut off before it finished (token limit). "
+                         "Try processing fewer sheets at a time.")
     parsed = _parse_json_response(response.text)
 
     rows = []
