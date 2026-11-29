@@ -32,6 +32,7 @@ import test_publish
 import test_reports
 import test_search
 import test_service
+import test_shared_db
 import test_stock
 import test_template
 import test_users
@@ -71,6 +72,7 @@ fullsuite = [
     lt(test_reports),
     lt(test_search),
     lt(test_service),
+    lt(test_shared_db),
     lt(test_stock),
     lt(test_template),
     lt(test_users),

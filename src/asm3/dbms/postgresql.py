@@ -1,7 +1,8 @@
 
 import asm3.al
 from .base import Database
-from asm3.typehints import Any, Tuple
+from asm3.typehints import Any, List, Tuple
+import threading
 
 try:
     import psycopg2
@@ -9,6 +10,10 @@ try:
     psycopg2.extensions.register_type(psycopg2.extensions.UNICODEARRAY)
 except:
     pass
+
+# Set while query() is running on this thread. The dbo object is shared by every request
+# in a session (sessions live in memory), so this cannot be an attribute of the dbo.
+_in_query = threading.local()
 
 class DatabasePostgreSQL(Database):
     type_shorttext = "VARCHAR(1024)"
@@ -24,10 +29,46 @@ class DatabasePostgreSQL(Database):
         return c
 
     def cursor_open(self) -> Tuple[Any, Any]:
-        """ Overridden to apply timeout """
+        """ Overridden to apply timeout, and autocommit for query() on its own connection """
         c, s = Database.cursor_open(self)
+        if self.connection is None and getattr(_in_query, "on", False):
+            c.autocommit = True
         if self.timeout > 0: s.execute("SET statement_timeout=%d" % self.timeout)
         return c, s
+
+    def _autocommit_call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """ query(), query_tuple() and query_tuple_columns() each run one statement on a
+            fresh connection and commit straight after, so autocommit gives the same result
+            while skipping the BEGIN and COMMIT round trips: 1 network round trip per query
+            instead of 3. This matters when the database is remote (e.g. hosted Postgres
+            shared with the new application). execute() and executemany() keep their
+            transactions. A SELECT that hits a dropped connection is retried once.
+        """
+        nested = getattr(_in_query, "on", False)
+        _in_query.on = True
+        try:
+            try:
+                return fn(self, *args, **kwargs)
+            except psycopg2.OperationalError as err:
+                # A remote database (or a load balancer in front of it) can drop a
+                # connection, e.g. one a pooler kept idle too long. A plain SELECT changes
+                # nothing, so retry it once on a fresh connection. Anything else, including
+                # UPDATE ... RETURNING, is raised: it may already have run.
+                sql = args[0] if args else kwargs.get("sql", "")
+                if self.connection is not None or not str(sql).lstrip().upper().startswith("SELECT"): raise
+                asm3.al.warn("retrying SELECT after lost connection: %s" % str(err).strip(), "DatabasePostgreSQL._autocommit_call", self)
+                return fn(self, *args, **kwargs)
+        finally:
+            _in_query.on = nested
+
+    def query(self, sql: str, params: List = None, limit: int = 0, offset: int = 0, distincton: str = "") -> List[Any]:
+        return self._autocommit_call(Database.query, sql, params, limit, offset, distincton)
+
+    def query_tuple(self, sql: str, params: List = None, limit: int = 0) -> Tuple[Tuple]:
+        return self._autocommit_call(Database.query_tuple, sql, params, limit)
+
+    def query_tuple_columns(self, sql: str, params: List = None, limit: int = 0) -> Tuple[Tuple, List[str]]:
+        return self._autocommit_call(Database.query_tuple_columns, sql, params, limit)
 
     def ddl_add_index(self, name: str, table: str, column: str, unique: bool = False, partial: bool = False) -> str:
         u = ""
@@ -66,6 +107,22 @@ class DatabasePostgreSQL(Database):
         # No point copying the sequence to the pk table like we used to
         # self.update_primarykey(table, nextid) 
         asm3.al.debug("get_id: %s -> %d (sequence)" % (table, nextid), "DatabasePostgreSQL.get_id", self)
+        return nextid
+
+    def get_id_cache_pk(self, table: str, idcol: str = "ID") -> int:
+        """ Returns the next number in an arbitrary sequence held in the primarykey table
+            (online form collation IDs, payment receipt numbers). NextID holds the last number
+            handed out. The base version counts in this process's memory for 60 seconds, which
+            is only safe while one process hands out numbers. Incrementing in the database keeps
+            the number unique when another process or application shares the database; that
+            application must take its numbers with the same UPDATE ... RETURNING statement.
+        """
+        nextid = self.query_int("UPDATE primarykey SET NextID = NextID + 1 WHERE TableName = ? RETURNING NextID", [table])
+        if nextid == 0:
+            # No counter row yet: start from the highest value already used
+            nextid = self.get_id_max(table, idcol)
+            self.execute("INSERT INTO primarykey (TableName, NextID) VALUES (?, ?)", (table, nextid))
+        asm3.al.debug("get_id_cache_pk: %s -> %d (primarykey)" % (table, nextid), "DatabasePostgreSQL.get_id_cache_pk", self)
         return nextid
 
     def install_stored_procedures(self) -> None:

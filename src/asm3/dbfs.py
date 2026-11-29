@@ -8,6 +8,7 @@ from asm3.sitedefs import DBFS_STORE, DBFS_FILESTORAGE_FOLDER
 from asm3.sitedefs import DBFS_S3_BUCKET, DBFS_S3_ACCESS_KEY_ID, DBFS_S3_SECRET_ACCESS_KEY, DBFS_S3_ENDPOINT_URL, DBFS_S3_BACKUP_FOLDER
 from asm3.sitedefs import DBFS_S3_MIGRATE_BUCKET, DBFS_S3_MIGRATE_ACCESS_KEY_ID, DBFS_S3_MIGRATE_SECRET_ACCESS_KEY, DBFS_S3_MIGRATE_ENDPOINT_URL
 from asm3.sitedefs import DBFS_S3_BACKUP_BUCKET, DBFS_S3_BACKUP_ACCESS_KEY_ID, DBFS_S3_BACKUP_SECRET_ACCESS_KEY, DBFS_S3_BACKUP_ENDPOINT_URL
+from asm3.sitedefs import DBFS_R2_BUCKET, DBFS_R2_ACCESS_KEY_ID, DBFS_R2_SECRET_ACCESS_KEY, DBFS_R2_ENDPOINT_URL
 from asm3.typehints import Any, Database, List, Results, S3Client
 
 import mimetypes
@@ -33,6 +34,8 @@ class DBFSStorage(object):
             self.o = FileStorage(dbo)
         elif url.startswith("s3:"):
             self.o = S3Storage(dbo)
+        elif url.startswith("r2:"):
+            self.o = R2Storage(dbo)
         else:
             raise DBFSError("Invalid storage URL: %s" % url)
 
@@ -276,6 +279,61 @@ class S3Storage(DBFSStorage):
 
     def url_prefix(self) -> str:
         return "s3:"
+
+class R2Storage(S3Storage):
+    """ Read-only storage for r2: URLs, which the new application writes to Cloudflare R2
+        when it shares this database. R2 speaks the S3 API, so this reuses S3Storage's
+        client and disk cache with the dbfs_r2_* credentials. The object key is everything
+        after "r2:" (e.g. r2:uploads/<id>), with no database-name prefix, unlike s3:.
+        Nothing is written or deleted here: the new application owns those objects and
+        archives deletions, so delete() only drops our cached copy.
+        There is no "r2" dbfs_store mode; this application's own uploads still go to dbfs_store.
+    """
+    def __init__(self, dbo: Database) -> None:
+        # Deliberately not S3Storage.__init__: that falls back to the s3 credentials when
+        # these are blank, which would quietly read from the wrong bucket.
+        self.dbo = dbo
+        self.dbname = dbo.name()
+        self.access_key_id = DBFS_R2_ACCESS_KEY_ID
+        self.secret_access_key = DBFS_R2_SECRET_ACCESS_KEY
+        self.endpoint_url = DBFS_R2_ENDPOINT_URL
+        self.bucket = DBFS_R2_BUCKET
+
+    def _object_key(self, url: str) -> str:
+        return url[len("r2:"):]
+
+    def get(self, dbfsid: int, url: str, migrate: bool = False) -> bytes:
+        """ Returns the file data for url, reads through the disk cache """
+        cachekey = self._cache_key(url)
+        cachettl = self._cache_ttl(url)
+        cachedata = asm3.cachedisk.touch(cachekey, self.dbname, cachettl)
+        if cachedata is not None:
+            return cachedata
+        object_key = self._object_key(url)
+        if "" in (self.bucket, self.access_key_id, self.secret_access_key, self.endpoint_url):
+            raise DBFSError("Cannot read %s: R2 storage is not configured (dbfs_r2_bucket, dbfs_r2_access_key_id, "
+                "dbfs_r2_secret_access_key, dbfs_r2_endpoint_url)" % url)
+        try:
+            x = time.time()
+            response = self._s3client().get_object(Bucket=self.bucket, Key=object_key)
+            body = response["Body"].read()
+            asm3.al.debug("get_object(r2://%s/%s), %s bytes in %0.2fs" % (self.bucket, object_key, len(body), time.time() - x), "dbfs.R2Storage.get", self.dbo)
+            asm3.cachedisk.put(cachekey, self.dbname, body, cachettl)
+            return body
+        except Exception as err:
+            asm3.al.error("r2://%s/%s: %s" % (self.bucket, object_key, err), "dbfs.R2Storage.get", self.dbo)
+            raise DBFSError("Failed retrieving %s from R2: %s" % (object_key, err))
+
+    def put(self, dbfsid: int, filename: str, filedata: bytes) -> str:
+        raise DBFSError("r2: files are read-only in this application (dbfs id %s)" % dbfsid)
+
+    def delete(self, url: str) -> None:
+        """ Leaves the R2 object in place (the new application owns and archives it) """
+        asm3.cachedisk.delete(self._cache_key(url), self.dbname)
+        asm3.al.info("left %s in R2: owned by the new application" % url, "dbfs.R2Storage.delete", self.dbo)
+
+    def url_prefix(self) -> str:
+        return "r2:"
 
 class DBFSError(web.HTTPError):
     """ 
