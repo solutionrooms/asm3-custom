@@ -179,3 +179,41 @@ class TestPostgresReadAutocommit(unittest.TestCase):
         dbo.connection = FakePgConnection(dbo.log)
         dbo.query("SELECT 1")
         self.assertFalse(dbo.connection.autocommit)
+
+
+class TestPostgresReadRetry(unittest.TestCase):
+    """A SELECT that hits a dropped connection is retried once; writes are not."""
+
+    def _dbo(self, failures):
+        import asm3.db, psycopg2
+        dbo = asm3.db.get_dbo("POSTGRESQL")
+        dbo.log, left = [], [failures]
+        def connect():
+            conn = FakePgConnection(dbo.log)
+            if left[0] > 0:
+                left[0] -= 1
+                def boom():
+                    class Dead:
+                        def execute(self, sql, params=None):
+                            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+                        def close(self):
+                            pass
+                    return Dead()
+                conn.cursor = boom
+            return conn
+        dbo.connect = connect
+        return dbo
+
+    def test_select_retried_once(self):
+        dbo = self._dbo(1)
+        self.assertEqual(dbo.query_int("SELECT 1"), 1)
+
+    def test_select_gives_up_after_one_retry(self):
+        import psycopg2
+        with self.assertRaises(psycopg2.OperationalError):
+            self._dbo(2).query_int("SELECT 1")
+
+    def test_update_returning_not_retried(self):
+        import psycopg2
+        with self.assertRaises(psycopg2.OperationalError):
+            self._dbo(1).query_int("UPDATE primarykey SET NextID = NextID + 1 WHERE TableName = 'x' RETURNING NextID")

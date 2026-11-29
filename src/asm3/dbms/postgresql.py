@@ -42,12 +42,22 @@ class DatabasePostgreSQL(Database):
             while skipping the BEGIN and COMMIT round trips: 1 network round trip per query
             instead of 3. This matters when the database is remote (e.g. hosted Postgres
             shared with the new application). execute() and executemany() keep their
-            transactions.
+            transactions. A SELECT that hits a dropped connection is retried once.
         """
         nested = getattr(_in_query, "on", False)
         _in_query.on = True
         try:
-            return fn(self, *args, **kwargs)
+            try:
+                return fn(self, *args, **kwargs)
+            except psycopg2.OperationalError as err:
+                # A remote database (or a load balancer in front of it) can drop a
+                # connection, e.g. one a pooler kept idle too long. A plain SELECT changes
+                # nothing, so retry it once on a fresh connection. Anything else, including
+                # UPDATE ... RETURNING, is raised: it may already have run.
+                sql = args[0] if args else kwargs.get("sql", "")
+                if self.connection is not None or not str(sql).lstrip().upper().startswith("SELECT"): raise
+                asm3.al.warn("retrying SELECT after lost connection: %s" % str(err).strip(), "DatabasePostgreSQL._autocommit_call", self)
+                return fn(self, *args, **kwargs)
         finally:
             _in_query.on = nested
 
