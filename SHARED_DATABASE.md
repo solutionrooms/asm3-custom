@@ -58,6 +58,10 @@ docker run --rm -i -e PGPASSWORD postgres:18-alpine \
   pg_restore --no-owner --no-privileges -h HOST -U USER -d EMPTY_DATABASE < backups/backup_ALIAS__DATE.dump
 ```
 
+Restoring into Postgres 13 ends with exit code 1 and one error, `unrecognized configuration
+parameter "transaction_timeout"`. That one is harmless: version 13 doesn't have the setting,
+and all the data is restored. Treat any other error as a real failure.
+
 ## If something is wrong
 
 - `docker compose logs pgbouncer` shows failed logins and certificate errors.
