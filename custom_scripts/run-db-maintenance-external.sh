@@ -91,11 +91,6 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
     dbtype_upper=$(echo "$dbtype" | tr '[:lower:]' '[:upper:]')
     alias_label="${alias:-default}"
     safe_alias=$(echo "$alias_label" | tr -c '[:alnum:]' '_')
-    connect_host="${host:-localhost}"
-    if [ "$connect_host" = "postgres" ] || [ -z "$connect_host" ]; then
-        connect_host="localhost"
-    fi
-    connect_port="${port:-5432}"
 
     log "----------------------------------------"
     log "Processing alias '${alias_label}' (database: ${database}, type: ${dbtype_upper})"
@@ -106,29 +101,23 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
         continue
     fi
 
-    if ! docker exec -i "$POSTGRES_CONTAINER_ID" env \
-            PGPASSWORD="$password" \
-            PGUSER="$username" \
-            PGDATABASE="$database" \
-            PGHOST="$connect_host" \
-            PGPORT="$connect_port" \
-            psql -t -c "SELECT 1;" >/dev/null 2>&1; then
+    # A hosted database vacuums itself, and the app's login doesn't own the tables
+    if ! is_local_database "$host"; then
+        log "Hosted database - skipping VACUUM for '${alias_label}'"
+        continue
+    fi
+
+    if ! pg_tool psql -t -c "SELECT 1;" >/dev/null 2>>"$LOG_FILE" </dev/null; then
         log "ERROR: Cannot connect to database '${database}' for alias '${alias_label}'"
         OVERALL_STATUS=1
         continue
     fi
 
-    DB_SIZE_BEFORE=$(docker exec -i "$POSTGRES_CONTAINER_ID" env \
-        PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-        PGHOST="$connect_host" PGPORT="$connect_port" \
-        psql -t -c "SELECT pg_size_pretty(pg_database_size(current_database()));" | xargs)
+    DB_SIZE_BEFORE=$(pg_tool psql -t -c "SELECT pg_size_pretty(pg_database_size(current_database()));" | xargs)
     log "Size before maintenance (${alias_label}): ${DB_SIZE_BEFORE:-unknown}"
 
     log "Running VACUUM (VERBOSE, ANALYZE) on '${alias_label}'..."
-    if docker exec -i "$POSTGRES_CONTAINER_ID" env \
-        PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-        PGHOST="$connect_host" PGPORT="$connect_port" \
-        psql -c "VACUUM (VERBOSE, ANALYZE);" >> "$LOG_FILE" 2>&1; then
+    if pg_tool psql -c "VACUUM (VERBOSE, ANALYZE);" >> "$LOG_FILE" 2>&1; then
         log "VACUUM completed for '${alias_label}'"
     else
         CODE=$?
@@ -137,17 +126,11 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
         continue
     fi
 
-    DB_SIZE_AFTER=$(docker exec -i "$POSTGRES_CONTAINER_ID" env \
-        PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-        PGHOST="$connect_host" PGPORT="$connect_port" \
-        psql -t -c "SELECT pg_size_pretty(pg_database_size(current_database()));" | xargs)
+    DB_SIZE_AFTER=$(pg_tool psql -t -c "SELECT pg_size_pretty(pg_database_size(current_database()));" | xargs)
     log "Size after maintenance (${alias_label}): ${DB_SIZE_AFTER:-unknown}"
 
     log "Collecting table statistics for '${alias_label}'"
-    docker exec -i "$POSTGRES_CONTAINER_ID" env \
-        PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-        PGHOST="$connect_host" PGPORT="$connect_port" \
-        psql -c "
+    pg_tool psql -c "
 SELECT 
     schemaname,
     relname AS tablename,
@@ -167,10 +150,7 @@ LIMIT 10;
 " >> "$LOG_FILE" 2>&1
 
     log "Checking table bloat for '${alias_label}'"
-    docker exec -i "$POSTGRES_CONTAINER_ID" env \
-        PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-        PGHOST="$connect_host" PGPORT="$connect_port" \
-        psql -c "
+    pg_tool psql -c "
 SELECT 
     tablename,
     pg_size_pretty(pg_total_relation_size(schemaname||'.'||tablename)) as size

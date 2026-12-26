@@ -176,7 +176,10 @@ if [ -n "$PROJECT_ROOT" ] && [ -f "$PROJECT_ROOT/.env" ]; then
     set +a
 fi
 
-load_database_entries
+if ! load_database_entries backup; then
+    log "ERROR: The database settings in .env can't be used (see above) - nothing backed up"
+    exit 1
+fi
 
 log "Databases to backup:"
 describe_database_entries | while read -r line; do
@@ -201,11 +204,6 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
     dbtype_upper=$(echo "$dbtype" | tr '[:lower:]' '[:upper:]')
     alias_label="${alias:-default}"
     safe_alias=$(echo "$alias_label" | tr -c '[:alnum:]' '_')
-    connect_host="${host:-localhost}"
-    if [ "$connect_host" = "postgres" ] || [ -z "$connect_host" ]; then
-        connect_host="localhost"
-    fi
-    connect_port="${port:-5432}"
 
     log "----------------------------------------"
     log "Backing up alias '${alias_label}' (database: ${database}, type: ${dbtype_upper})"
@@ -216,10 +214,7 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
         continue
     fi
 
-    if ! docker exec -i "$POSTGRES_CONTAINER_ID" env \
-            PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-            PGHOST="$connect_host" PGPORT="$connect_port" \
-            psql -t -c "SELECT 1;" >/dev/null 2>&1; then
+    if ! pg_tool psql -t -c "SELECT 1;" >/dev/null 2>>"$LOG_FILE" </dev/null; then
         log "ERROR: Unable to connect to database '${database}' for alias '${alias_label}'"
         OVERALL_STATUS=1
         continue
@@ -227,10 +222,9 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
 
     BACKUP_FILE="$BACKUP_DIR/backup_${safe_alias}_${RUN_TIMESTAMP}.dump"
     log "Creating compressed backup: $BACKUP_FILE"
-    if docker exec -i "$POSTGRES_CONTAINER_ID" env \
-            PGPASSWORD="$password" PGUSER="$username" PGDATABASE="$database" \
-            PGHOST="$connect_host" PGPORT="$connect_port" \
-            pg_dump -Fc > "$BACKUP_FILE"; then
+    # Reading the whole dump back catches a file that can't be restored
+    if pg_tool pg_dump -Fc > "$BACKUP_FILE" </dev/null \
+            && pg_tool pg_restore -f /dev/null < "$BACKUP_FILE"; then
         BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
         log "Backup complete for '${alias_label}': $BACKUP_FILE (Size: $BACKUP_SIZE)"
 
@@ -282,6 +276,7 @@ for entry in "${DATABASE_ENTRIES[@]}"; do
     else
         CODE=$?
         log "ERROR: Backup failed for '${alias_label}' (exit $CODE)"
+        rm -f "$BACKUP_FILE"
         OVERALL_STATUS=1
         continue
     fi
