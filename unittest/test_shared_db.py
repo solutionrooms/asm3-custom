@@ -9,6 +9,7 @@ import base
 import asm3.cachedisk
 import asm3.configuration
 import asm3.dbfs
+import asm3.dbupdate
 import asm3.users
 
 
@@ -217,3 +218,23 @@ class TestPostgresReadRetry(unittest.TestCase):
         import psycopg2
         with self.assertRaises(psycopg2.OperationalError):
             self._dbo(1).query_int("UPDATE primarykey SET NextID = NextID + 1 WHERE TableName = 'x' RETURNING NextID")
+
+
+class TestDailyJobRebuild(unittest.TestCase):
+    """The daily job may only rebuild views and sequences when the version changes: on a shared
+    database this app's login doesn't own them, and the failure stops the rest of the job."""
+
+    def setUp(self):
+        dbo = base.get_dbo()
+        stored = asm3.configuration.db_view_seq_version(dbo)
+        self.addCleanup(asm3.configuration.db_view_seq_version, dbo, stored)
+
+    def test_no_rebuild_when_version_is_current(self):
+        dbo = base.get_dbo()
+        asm3.configuration.db_view_seq_version(dbo, asm3.dbupdate._dbupdates_latest_ver(dbo))
+        self.assertFalse(asm3.dbupdate.check_for_view_seq_changes(dbo))
+
+    def test_rebuild_when_version_is_older(self):
+        dbo = base.get_dbo()
+        asm3.configuration.db_view_seq_version(dbo, asm3.dbupdate._dbupdates_latest_ver(dbo) - 1)
+        self.assertTrue(asm3.dbupdate.check_for_view_seq_changes(dbo))
