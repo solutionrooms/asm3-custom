@@ -3453,7 +3453,11 @@ def check_for_view_seq_changes(dbo: Database) -> bool:
     different. 
     Returns True if we need to update.
     """
-    return asm3.configuration.db_view_seq_version(dbo) != str(_dbupdates_latest_ver(dbo))
+    # Compare numbers with numbers: the stored version is read as an int. Compared with a str it
+    # never matched, so the daily job rebuilt every view and sequence each night. On a database
+    # shared with another application that fails (this app's login doesn't own them), which
+    # stopped the rest of the daily job.
+    return asm3.configuration.db_view_seq_version(dbo) != _dbupdates_latest_ver(dbo)
 
 def reset_db(dbo: Database) -> None:
     """

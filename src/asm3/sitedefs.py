@@ -197,6 +197,14 @@ DBFS_S3_BACKUP_ACCESS_KEY_ID = get_string("dbfs_s3_backup_access_key_id", "")
 DBFS_S3_BACKUP_SECRET_ACCESS_KEY = get_string("dbfs_s3_backup_secret_access_key", "")
 DBFS_S3_BACKUP_ENDPOINT_URL = get_string("dbfs_s3_backup_endpoint_url", "")
 
+# Cloudflare R2 (S3 API) credentials for reading r2: files written by the new application
+# that shares this database. Read-only: this application never writes or deletes r2: objects.
+# Endpoint is https://<account id>.r2.cloudflarestorage.com (EU jurisdiction: .eu.r2...)
+DBFS_R2_BUCKET = get_string("dbfs_r2_bucket", "")
+DBFS_R2_ACCESS_KEY_ID = get_string("dbfs_r2_access_key_id", "")
+DBFS_R2_SECRET_ACCESS_KEY = get_string("dbfs_r2_secret_access_key", "")
+DBFS_R2_ENDPOINT_URL = get_string("dbfs_r2_endpoint_url", "")
+
 # The directory to use to cache elements on disk. Must already exist
 # as the application will not attempt to create it.
 DISK_CACHE = get_string("disk_cache", "/tmp/asm_disk_cache")

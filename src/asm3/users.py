@@ -607,18 +607,12 @@ def get_active_users(dbo: Database) -> str:
 def is_user_valid(dbo: Database, user: str) -> bool:
     """
     Returns True if user both exists in the database and does not have DisableLogin set.
-    This function is called by ASMEndpoint.is_loggedin for nearly every request
-    so it uses a 24 hour memory cache to keep the list rather than going to the database.
-    The functions in here that add, change or delete users will invalidate that cache.
+    This function is called by ASMEndpoint.is_loggedin for nearly every request.
+    It reads the users table each time (a few dozen rows) rather than caching the list,
+    so a user added or disabled by another application sharing this database takes
+    effect here straight away instead of up to a day later.
     """
-    users = asm3.cachemem.get("usernames_%s" % dbo.name())
-    if users is None:
-        ul = dbo.query("SELECT UserName FROM users WHERE (DisableLogin Is Null OR DisableLogin=0)")
-        users = []
-        for u in ul:
-            users.append(u.USERNAME)
-        asm3.cachemem.put("usernames_%s" % dbo.name(), users, 86400)
-    return user in users
+    return dbo.query_int("SELECT COUNT(*) FROM users WHERE UserName = ? AND (DisableLogin Is Null OR DisableLogin=0)", [user]) > 0
 
 def logout(session: Session, remoteip: str = "", useragent: str = "") -> None:
     """
@@ -711,8 +705,6 @@ def insert_user_from_form(dbo: Database, username: str, post: PostedData) -> int
             if rid.strip() != "":
                 dbo.insert("userrole", { "UserID": nuserid, "RoleID": rid }, generateID=False)
 
-    # Invalidate the cache of usernames
-    asm3.cachemem.delete("usernames_%s" % dbo.name())
 
     # If the option was set, email these new credentials to the user
     if post.boolean("emailcred") and post["email"] != "":
@@ -800,7 +792,6 @@ def rename_user(dbo: Database, sendinguser: str, userid: int, newusername: str) 
 
     dbo.update("users", userid, { "UserName": newusername }, sendinguser, setLastChanged=False)
     dbo.execute("UPDATE audittrail SET UserName = ? WHERE UserName = ?", [newusername, oldusername])
-    asm3.cachemem.delete("usernames_%s" % dbo.name())
     asm3.al.info("renamed user %d from '%s' to '%s'" % (userid, oldusername, newusername),
                  "users.rename_user", dbo)
     return newusername
@@ -885,8 +876,6 @@ def update_user_from_form(dbo: Database, username: str, post: PostedData) -> Non
             if rid.strip() != "":
                 dbo.insert("userrole", { "UserID": userid, "RoleID": rid }, generateID=False)
 
-    # Invalidate the cache of usernames
-    asm3.cachemem.delete("usernames_%s" % dbo.name())
 
 def delete_user(dbo: Database, username: str, uid: int) -> None:
     """
@@ -894,8 +883,6 @@ def delete_user(dbo: Database, username: str, uid: int) -> None:
     """
     dbo.delete("userrole", "UserID=%d" % uid)
     dbo.delete("users", uid, username)
-    # Invalidate the cache of usernames
-    asm3.cachemem.delete("usernames_%s" % dbo.name())
 
 def insert_role_from_form(dbo: Database, username: str, post: PostedData) -> int:
     """
