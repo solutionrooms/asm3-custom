@@ -121,11 +121,36 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Only when the shared-db profile is on (see the pgbouncer service)
+      pgbouncer:
+        condition: service_healthy
+        required: false
     restart: unless-stopped
     command: >
       sh -c "envsubst < /app/asm3.conf.template > /app/asm3.conf && 
              python3 main.py 5000"
     
+
+  # Pools connections to the hosted database shared with the new application.
+  # Off unless .env has COMPOSE_PROFILES=shared-db and the SHARED_DB_* settings;
+  # SHARED_DATABASE.md has the steps. No published port: only containers reach it.
+  pgbouncer:
+    profiles: ["shared-db"]
+    build: ./pgbouncer
+    environment:
+      - SHARED_DB_HOST=${SHARED_DB_HOST:-}
+      - SHARED_DB_PORT=${SHARED_DB_PORT:-5432}
+      - SHARED_DB_NAME=${SHARED_DB_NAME:-}
+      - SHARED_DB_USER=${SHARED_DB_USER:-}
+      - SHARED_DB_PASSWORD=${SHARED_DB_PASSWORD:-}
+      - SHARED_DB_POOL_SIZE=${SHARED_DB_POOL_SIZE:-6}
+      - SHARED_DB_SSLMODE=${SHARED_DB_SSLMODE:-verify-full}
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "6432"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
 
   postgres:
     image: postgres:13

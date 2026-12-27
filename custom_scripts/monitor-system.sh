@@ -33,13 +33,13 @@ if command -v docker >/dev/null 2>&1; then
 
     if [ -n "$ASM3_ID$PG_ID$NGINX_ID" ]; then
         # Container mem/cpu snapshot
-        CONTAINER_STATS=$(docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}" 2>/dev/null | grep -E "(asm3|postgres|nginx)" | tr '\n' '|' | sed 's/|$//')
+        CONTAINER_STATS=$(docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}" 2>/dev/null | grep -E "(asm3|postgres|nginx|pgbouncer)" | tr '\n' '|' | sed 's/|$//')
         if [ -n "$CONTAINER_STATS" ]; then
             log_metric "CONTAINERS $CONTAINER_STATS"
         fi
 
         # Check for container restarts (Restarting/Exited)
-        RESTART_COUNT=$(docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "(asm3|postgres|nginx)" | grep -cE "Restarting|Exited")
+        RESTART_COUNT=$(docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "(asm3|postgres|nginx|pgbouncer)" | grep -cE "Restarting|Exited")
         if [ "$RESTART_COUNT" -gt 0 ]; then
             log_event "ERROR Container restarts detected: $RESTART_COUNT"
         fi
